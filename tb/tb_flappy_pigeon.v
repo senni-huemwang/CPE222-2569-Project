@@ -37,6 +37,11 @@ module tb_flappy_pigeon;
     reg        btn_fly_rise     = 1'b0;
     reg        btn_shoot        = 1'b0;
     reg        btn_shoot_rise   = 1'b0;
+    reg        key_up           = 1'b0;
+    reg        key_down         = 1'b0;
+    reg        key_left         = 1'b0;
+    reg        key_right        = 1'b0;
+    reg        input_sw         = 1'b0;
     reg signed [7:0] acl_x      = 8'sd0;
     reg signed [7:0] acl_y      = 8'sd0;
     reg        mode_sw          = 1'b1;
@@ -44,9 +49,10 @@ module tb_flappy_pigeon;
     reg  [1:0] diff_sw          = 2'd1;
     reg        pause_sw         = 1'b0;
     reg        cheat_kill_sw    = 1'b0;
-    reg        cheat_frenzy_sw  = 1'b0;
+    reg        cheat_flappy_sw  = 1'b0;
 
     wire [2:0]         state;
+    wire               input_mode;
     wire               active_mode;
     wire [9:0]         bird_x, bird_y;
     wire               bird_pose;
@@ -62,14 +68,14 @@ module tb_flappy_pigeon;
     wire [95:0]        en_x_flat;
     wire [79:0]        en_y_flat;
     wire [15:0]        pb_act;
-    wire [11:0]        eb_act;
+    wire [23:0]        eb_act;
     wire [159:0]       pb_x_flat, pb_y_flat;
-    wire [119:0]       eb_x_flat, eb_y_flat;
+    wire [239:0]       eb_x_flat, eb_y_flat;
     wire               boss_active;
     wire [9:0]         boss_x, boss_y, boss_hp, boss_max_hp;
     wire               boss_blink, boss_victory, boss_knocked_down;
     wire               show_phase_banner, show_boss_warning;
-    wire [3:0]         current_phase, frenzy_dim_cnt;
+    wire [3:0]         current_phase, flappy_dim_cnt;
     wire               buff_act;
     wire [9:0]         buff_x, buff_y;
     wire [1:0]         buff_type;
@@ -91,6 +97,11 @@ module tb_flappy_pigeon;
         .btn_fly_rise      (btn_fly_rise),
         .btn_shoot         (btn_shoot),
         .btn_shoot_rise    (btn_shoot_rise),
+        .key_up            (key_up),
+        .key_down          (key_down),
+        .key_left          (key_left),
+        .key_right         (key_right),
+        .input_sw          (input_sw),
         .acl_x             (acl_x),
         .acl_y             (acl_y),
         .mode_sw           (mode_sw),
@@ -98,8 +109,9 @@ module tb_flappy_pigeon;
         .diff_sw           (diff_sw),
         .pause_sw          (pause_sw),
         .cheat_kill_sw     (cheat_kill_sw),
-        .cheat_frenzy_sw   (cheat_frenzy_sw),
+        .cheat_flappy_sw   (cheat_flappy_sw),
         .state             (state),
+        .input_mode        (input_mode),
         .active_mode       (active_mode),
         .bird_x            (bird_x),
         .bird_y            (bird_y),
@@ -154,7 +166,7 @@ module tb_flappy_pigeon;
         .letter_idx        (letter_idx),
         .bonus_intro       (bonus_intro),
         .bonus_active      (bonus_active),
-        .frenzy_dim_cnt    (frenzy_dim_cnt),
+        .flappy_dim_cnt    (flappy_dim_cnt),
         .star_act          (star_act),
         .star_x_flat       (star_x_flat),
         .star_y_flat       (star_y_flat),
@@ -235,14 +247,15 @@ module tb_flappy_pigeon;
         if (voice_active !== 1'b1) begin $display("ERROR: voice_active low during loud audio"); $finish; end
         $display("PASS [2/4]: Loud voice detected OK (volume=%0d, threshold=%0d)", volume, threshold);
 
-        confirm_screen(); // HOME -> MODE
+        confirm_screen(); // HOME -> INPUT
+        confirm_screen(); // INPUT -> MODE
         confirm_screen(); // MODE -> TUTORIAL
         confirm_screen(); // TUTORIAL -> PLAY
-        if (state !== 3'd3 || active_mode !== 1'b1 || player_hp !== 3'd5 || current_phase !== 4'd1) begin
+        if (state !== 3'd4 || active_mode !== 1'b1 || player_hp !== 3'd5 || current_phase !== 4'd1) begin
             $display("ERROR: Screen flow/Attack init failed state=%0d mode=%0d hp=%0d", state, active_mode, player_hp);
             $finish;
         end
-        $display("PASS [3/4]: 4-Screen flow & Attack Mode (Phase 1, 5 HP, 800x600) OK");
+        $display("PASS [3/6]: 5-Screen flow & Attack Mode (Phase 1, 5 HP, 800x600) OK");
 
         y_before = bird_y;
         @(posedge clk_100m); btn_shoot_rise <= 1'b1;
@@ -280,15 +293,15 @@ module tb_flappy_pigeon;
         end
         $display("PASS [5/6]: SW14 Cheat kill & 4s Warning & Boss HP=30 & 6.5s Victory -> Phase 2 OK");
 
-        // [6/6] SW13 Cheat: Auto enter FRENZY TIME intro (4s) -> Sky Bonus Active + Calibrated ACL test
-        cheat_frenzy_sw = 1'b1; pulse_frame(); cheat_frenzy_sw = 1'b0;
+        // [6/6] SW13 Cheat: Auto enter FLAPPY TIME intro (4s) -> Sky Bonus Active + Calibrated ACL test
+        cheat_flappy_sw = 1'b1; pulse_frame(); cheat_flappy_sw = 1'b0;
         if (bonus_intro !== 1'b1) begin
             $display("ERROR: SW13 Cheat did not trigger bonus_intro");
             $finish;
         end
         for (f = 0; f < 245; f = f + 1) pulse_frame();
-        if (bonus_active !== 1'b1 || bird_x !== 10'd368) begin
-            $display("ERROR: Sky bonus did not activate at center x=%0d", bird_x);
+        if (bonus_active !== 1'b1 || bird_x !== 10'd368 || star_act !== 10'b1111111111) begin
+            $display("ERROR: Sky bonus did not activate at center x=%0d star_act=%b", bird_x, star_act);
             $finish;
         end
         // Tilt right (acl_y < 0 -> tilt_x > 0 -> bird_x increases) & tilt VGA-top down (acl_x > 0 -> tilt_y < 0 -> bird_y decreases)
@@ -299,7 +312,7 @@ module tb_flappy_pigeon;
             $display("ERROR: Swapped ACL 2D movement failed x=%0d y=%0d->%0d", bird_x, y_before, bird_y);
             $finish;
         end
-        $display("PASS [6/6]: SW13 FRENZY TIME! 4s intro + Sky Bonus + Calibrated ACL 2D (x=%0d, y=%0d) OK", bird_x, bird_y);
+        $display("PASS [6/6]: SW13 FLAPPY TIME! 4s intro + Sky Bonus + Scattered Buff_TA + ACL 2D (x=%0d, y=%0d) OK", bird_x, bird_y);
 
         $display("ALL TESTS PASSED!");
         $finish;

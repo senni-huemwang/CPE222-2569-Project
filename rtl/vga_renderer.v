@@ -16,6 +16,7 @@ module vga_renderer (
     input  wire [9:0]  pix_y,
     // Shared State
     input  wire [2:0]  state,
+    input  wire        input_mode,
     input  wire        active_mode,
     input  wire [2:0]  sens_sw,
     input  wire [9:0]  bird_x,
@@ -49,9 +50,9 @@ module vga_renderer (
     input  wire [15:0] pb_act,
     input  wire [159:0] pb_x_flat,
     input  wire [159:0] pb_y_flat,
-    input  wire [11:0] eb_act,
-    input  wire [119:0] eb_x_flat,
-    input  wire [119:0] eb_y_flat,
+    input  wire [23:0] eb_act,
+    input  wire [239:0] eb_x_flat,
+    input  wire [239:0] eb_y_flat,
     input  wire        boss_active,
     input  wire [9:0]  boss_x,
     input  wire [9:0]  boss_y,
@@ -75,7 +76,7 @@ module vga_renderer (
     input  wire [2:0]  letter_idx,
     input  wire        bonus_intro,
     input  wire        bonus_active,
-    input  wire [3:0]  frenzy_dim_cnt,
+    input  wire [3:0]  flappy_dim_cnt,
     input  wire [9:0]  star_act,
     input  wire [99:0] star_x_flat,
     input  wire [99:0] star_y_flat,
@@ -85,11 +86,12 @@ module vga_renderer (
     output reg  [3:0]  vga_b
 );
     localparam [2:0] ST_HOME     = 3'd0,
-                     ST_MODE     = 3'd1,
-                     ST_TUTORIAL = 3'd2,
-                     ST_PLAY     = 3'd3,
-                     ST_PAUSE    = 3'd4,
-                     ST_GAMEOVER = 3'd5;
+                     ST_INPUT    = 3'd1,
+                     ST_MODE     = 3'd2,
+                     ST_TUTORIAL = 3'd3,
+                     ST_PLAY     = 3'd4,
+                     ST_PAUSE    = 3'd5,
+                     ST_GAMEOVER = 3'd6;
 
     localparam integer TOP_Y    = 74;
     localparam integer GROUND_Y = 552;
@@ -103,8 +105,8 @@ module vga_renderer (
     wire        [9:0]  en_y [0:7];
     wire        [9:0]  pb_x [0:15];
     wire        [9:0]  pb_y [0:15];
-    wire        [9:0]  eb_x [0:11];
-    wire        [9:0]  eb_y [0:11];
+    wire        [9:0]  eb_x [0:23];
+    wire        [9:0]  eb_y [0:23];
     wire        [9:0]  star_x [0:9];
     wire        [9:0]  star_y [0:9];
 
@@ -118,7 +120,7 @@ module vga_renderer (
             assign pb_x[g] = pb_x_flat[g*10 +: 10];
             assign pb_y[g] = pb_y_flat[g*10 +: 10];
         end
-        for (g = 0; g < 12; g = g + 1) begin : gen_eb_unpack
+        for (g = 0; g < 24; g = g + 1) begin : gen_eb_unpack
             assign eb_x[g] = eb_x_flat[g*10 +: 10];
             assign eb_y[g] = eb_y_flat[g*10 +: 10];
         end
@@ -337,8 +339,9 @@ module vga_renderer (
         end
     end
     wire [11:0] boss_head_col = in_sunglasses ? (in_glass_shine ? 12'hFFF : 12'h000) : boss_rgb_raw;
-    wire [11:0] boss_rgb      = (boss_eff_y >= 6'd32) ? boss_outfit_rgb : boss_head_col;
-    wire        boss_pixel_on = in_boss_box && (boss_rgb != 12'hF0F);
+    wire        in_boss_frame = in_boss_box && (boss_rel_x < 8'd3 || boss_rel_x >= 8'd141 || boss_rel_y < 8'd3 || boss_rel_y >= 8'd141);
+    wire [11:0] boss_rgb      = in_boss_frame ? 12'hFD2 : ((boss_eff_y >= 6'd32) ? boss_outfit_rgb : boss_head_col);
+    wire        boss_pixel_on = in_boss_box && (in_boss_frame || (boss_rgb != 12'hF0F));
 
     // ModeSelect Cards (800x600 centered: Left X=160..255, Right X=544..639, Y=120..215)
     wire in_ping_box = (state == ST_MODE) && (pix_x >= 11'd160 && pix_x < 11'd256 && pix_y >= 10'd120 && pix_y < 10'd216);
@@ -359,6 +362,18 @@ module vga_renderer (
     wire       card_is_color = (in_ping_box && !active_mode) || (in_peem_box && active_mode);
     wire [11:0] card_rgb     = card_is_color ? card_rgb_raw : {3{card_gray_val}};
     wire        card_pixel_on = (in_ping_box || in_peem_box) && (card_rgb_raw != 12'hF0F);
+
+    // Bonustime Buff_TA Sprite ROM (24x24 inside 28x28 white-framed card)
+    reg        in_bonus_buff;
+    reg  [4:0] bonus_buff_rx, bonus_buff_ry;
+    wire [11:0] bonus_buff_rgb_raw;
+    buff_rom u_buff_rom (
+        .clk     (clk),
+        .x       (in_bonus_buff ? bonus_buff_rx : 5'd0),
+        .y       (in_bonus_buff ? bonus_buff_ry : 5'd0),
+        .rgb_out (bonus_buff_rgb_raw)
+    );
+    wire [11:0] bonus_buff_rgb = (bonus_buff_rgb_raw == 12'hF0F) ? 12'h235 : bonus_buff_rgb_raw;
 
     // -------------------------------------------------------------------------
     // 2. Font ROM & Text Layout (800x600)
@@ -411,6 +426,117 @@ module vga_renderer (
                 case (ch_idx)
                     6'd0:font_char=7'h53; 6'd1:font_char=7'h54; 6'd2:font_char=7'h41;
                     6'd3:font_char=7'h52; 6'd4:font_char=7'h54; default:font_char=7'h20;
+                endcase
+            end
+        end
+
+        // ---- INPUT SELECT SCREEN (800x600) ----
+        else if (state == ST_INPUT) begin
+            // Title: "SELECT INPUT" (X=256..544, Y=26..50 @ 3x)
+            if (pix_x >= 11'd256 && pix_x < 11'd544 && pix_y >= 10'd26 && pix_y < 10'd50) begin
+                in_text_box = 1'b1; text_outline_en = 1'b1;
+                rel_tx = pix_x - 11'd256; rel_ty = pix_y - 10'd26;
+                ch_idx = rel_tx / 24; font_col = (rel_tx % 24) / 3; font_row = rel_ty / 3;
+                text_color = 12'hFD2;
+                case (ch_idx)
+                    6'd0:font_char=7'h53; 6'd1:font_char=7'h45; 6'd2:font_char=7'h4C;
+                    6'd3:font_char=7'h45; 6'd4:font_char=7'h43; 6'd5:font_char=7'h54;
+                    6'd6:font_char=7'h20; 6'd7:font_char=7'h49; 6'd8:font_char=7'h4E;
+                    6'd9:font_char=7'h50; 6'd10:font_char=7'h55;6'd11:font_char=7'h54;
+                    default:font_char=7'h20;
+                endcase
+            // Left Card Title: "1-VOICE+GYRO" (X=124..316, Y=88..104)
+            end else if (pix_x >= 11'd124 && pix_x < 11'd316 && pix_y >= 10'd88 && pix_y < 10'd104) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd124; rel_ty = pix_y - 10'd88;
+                ch_idx = rel_tx[7:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = (!input_mode) ? 12'hFD2 : 12'hBBB;
+                case (ch_idx)
+                    6'd0:font_char=7'h31; 6'd1:font_char=7'h2D; 6'd2:font_char=7'h56;
+                    6'd3:font_char=7'h4F; 6'd4:font_char=7'h49; 6'd5:font_char=7'h43;
+                    6'd6:font_char=7'h45; 6'd7:font_char=7'h2B; 6'd8:font_char=7'h47;
+                    6'd9:font_char=7'h59; 6'd10:font_char=7'h52;6'd11:font_char=7'h4F;
+                    default:font_char=7'h20;
+                endcase
+            // Right Card Title: "2-ARROWPAD" (X=500..660, Y=88..104)
+            end else if (pix_x >= 11'd500 && pix_x < 11'd660 && pix_y >= 10'd88 && pix_y < 10'd104) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd500; rel_ty = pix_y - 10'd88;
+                ch_idx = rel_tx[7:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = (input_mode) ? 12'hFD2 : 12'hBBB;
+                case (ch_idx)
+                    6'd0:font_char=7'h32; 6'd1:font_char=7'h2D; 6'd2:font_char=7'h41;
+                    6'd3:font_char=7'h52; 6'd4:font_char=7'h52; 6'd5:font_char=7'h4F;
+                    6'd6:font_char=7'h57; 6'd7:font_char=7'h50; 6'd8:font_char=7'h41;
+                    6'd9:font_char=7'h44; default:font_char=7'h20;
+                endcase
+            // Left Card Badge: "SW8:0" (X=180..260, Y=268..284)
+            end else if (pix_x >= 11'd180 && pix_x < 11'd260 && pix_y >= 10'd268 && pix_y < 10'd284) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd180; rel_ty = pix_y - 10'd268;
+                ch_idx = rel_tx[6:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = (!input_mode) ? 12'h3F5 : 12'h888;
+                case (ch_idx)
+                    6'd0:font_char=7'h53; 6'd1:font_char=7'h57; 6'd2:font_char=7'h38;
+                    6'd3:font_char=7'h3A; 6'd4:font_char=7'h30; default:font_char=7'h20;
+                endcase
+            // Right Card Badge: "SW8:1" (X=540..620, Y=268..284)
+            end else if (pix_x >= 11'd540 && pix_x < 11'd620 && pix_y >= 10'd268 && pix_y < 10'd284) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd540; rel_ty = pix_y - 10'd268;
+                ch_idx = rel_tx[6:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = (input_mode) ? 12'h3F5 : 12'h888;
+                case (ch_idx)
+                    6'd0:font_char=7'h53; 6'd1:font_char=7'h57; 6'd2:font_char=7'h38;
+                    6'd3:font_char=7'h3A; 6'd4:font_char=7'h31; default:font_char=7'h20;
+                endcase
+            // Info Panel Line 1: Control summary (X=176..624, Y=340..356)
+            end else if (pix_x >= 11'd176 && pix_x < 11'd624 && pix_y >= 10'd340 && pix_y < 10'd356) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd176; rel_ty = pix_y - 10'd340;
+                ch_idx = rel_tx[8:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = 12'h6EF;
+                if (!input_mode) begin
+                    case (ch_idx)
+                        6'd0:font_char=7'h42; 6'd1:font_char=7'h4F; 6'd2:font_char=7'h41; 6'd3:font_char=7'h52;
+                        6'd4:font_char=7'h44; 6'd5:font_char=7'h3A; 6'd6:font_char=7'h20; 6'd7:font_char=7'h4D;
+                        6'd8:font_char=7'h49; 6'd9:font_char=7'h43; 6'd10:font_char=7'h2B;6'd11:font_char=7'h47;
+                        6'd12:font_char=7'h59;6'd13:font_char=7'h52;6'd14:font_char=7'h4F;6'd15:font_char=7'h20;
+                        6'd16:font_char=7'h54;6'd17:font_char=7'h49;6'd18:font_char=7'h4C;6'd19:font_char=7'h54;
+                        6'd20:font_char=7'h20;6'd21:font_char=7'h43;6'd22:font_char=7'h4F;6'd23:font_char=7'h4E;
+                        6'd24:font_char=7'h54;6'd25:font_char=7'h52;6'd26:font_char=7'h4F;6'd27:font_char=7'h4C;
+                        default:font_char=7'h20;
+                    endcase // "BOARD: MIC+GYRO TILT CONTROL"
+                end else begin
+                    case (ch_idx)
+                        6'd0:font_char=7'h4B; 6'd1:font_char=7'h45; 6'd2:font_char=7'h59; 6'd3:font_char=7'h42;
+                        6'd4:font_char=7'h4F; 6'd5:font_char=7'h41; 6'd6:font_char=7'h52; 6'd7:font_char=7'h44;
+                        6'd8:font_char=7'h3A; 6'd9:font_char=7'h20; 6'd10:font_char=7'h41;6'd11:font_char=7'h52;
+                        6'd12:font_char=7'h52;6'd13:font_char=7'h4F;6'd14:font_char=7'h57;6'd15:font_char=7'h53;
+                        6'd16:font_char=7'h20;6'd17:font_char=7'h2B;6'd18:font_char=7'h20;6'd19:font_char=7'h53;
+                        6'd20:font_char=7'h50;6'd21:font_char=7'h41;6'd22:font_char=7'h43;6'd23:font_char=7'h45;
+                        6'd24:font_char=7'h20;6'd25:font_char=7'h4B;6'd26:font_char=7'h45;6'd27:font_char=7'h59;
+                        default:font_char=7'h20;
+                    endcase // "KEYBOARD: ARROWS + SPACE KEY"
+                end
+            // Info Panel Line 2: "FLIP SW8 TO SWITCH" (X=256..544, Y=374..390)
+            end else if (pix_x >= 11'd256 && pix_x < 11'd544 && pix_y >= 10'd374 && pix_y < 10'd390) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd256; rel_ty = pix_y - 10'd374;
+                ch_idx = rel_tx[8:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = 12'hFFF;
+                case (ch_idx)
+                    6'd0:font_char=7'h46; 6'd1:font_char=7'h4C; 6'd2:font_char=7'h49; 6'd3:font_char=7'h50;
+                    6'd4:font_char=7'h20; 6'd5:font_char=7'h53; 6'd6:font_char=7'h57; 6'd7:font_char=7'h38;
+                    6'd8:font_char=7'h20; 6'd9:font_char=7'h54; 6'd10:font_char=7'h4F;6'd11:font_char=7'h20;
+                    6'd12:font_char=7'h53;6'd13:font_char=7'h57;6'd14:font_char=7'h49;6'd15:font_char=7'h54;
+                    6'd16:font_char=7'h43;6'd17:font_char=7'h48;default:font_char=7'h20;
+                endcase
+            // CTA: "Confirm BTNC" (X=304..496, Y=456..472)
+            end else if (pix_x >= 11'd304 && pix_x < 11'd496 && pix_y >= 10'd456 && pix_y < 10'd472) begin
+                in_text_box = 1'b1; rel_tx = pix_x - 11'd304; rel_ty = pix_y - 10'd456;
+                ch_idx = rel_tx[7:4]; font_col = rel_tx[3:1]; font_row = rel_ty[3:1];
+                text_color = 12'hFFF;
+                case (ch_idx)
+                    6'd0:font_char=7'h43; 6'd1:font_char=7'h6F; 6'd2:font_char=7'h6E;
+                    6'd3:font_char=7'h66; 6'd4:font_char=7'h69; 6'd5:font_char=7'h72;
+                    6'd6:font_char=7'h6D; 6'd7:font_char=7'h20; 6'd8:font_char=7'h42;
+                    6'd9:font_char=7'h54; 6'd10:font_char=7'h4E;6'd11:font_char=7'h43;
+                    default:font_char=7'h20;
                 endcase
             end
         end
@@ -757,35 +883,41 @@ module vga_renderer (
                     default:font_char=7'h46;
                 endcase
             end
-            // 8a. "FRENZY TIME!" Centered Intro Banner (4 seconds before Sky Bonus)
+            // 8a. "FLAPZY TIME!" Centered Intro Banner (4s, 38px stride = 32px char + 6px gap)
             else if (active_mode && bonus_intro && (state == ST_PLAY) &&
-                     pix_x >= 11'd208 && pix_x < 11'd592 && pix_y >= 10'd264 && pix_y < 10'd296) begin
-                in_text_box = 1'b1; text_outline_en = 1'b1;
-                rel_tx = pix_x - 11'd208; rel_ty = pix_y - 10'd264;
-                ch_idx = rel_tx / 32; font_col = (rel_tx % 32) / 4; font_row = rel_ty / 4;
-                case ((ch_idx + cloud_scroll[2:0]) % 6)
-                    6'd0: text_color = 12'hF33;
-                    6'd1: text_color = 12'hF92;
-                    6'd2: text_color = 12'hFF3;
-                    6'd3: text_color = 12'h3F5;
-                    6'd4: text_color = 12'h3DF;
-                    default: text_color = 12'hF5D;
-                endcase
-                case (ch_idx)
-                    6'd0:font_char=7'h46; 6'd1:font_char=7'h52; 6'd2:font_char=7'h45;
-                    6'd3:font_char=7'h4E; 6'd4:font_char=7'h5A; 6'd5:font_char=7'h59;
-                    6'd6:font_char=7'h20; 6'd7:font_char=7'h54; 6'd8:font_char=7'h49;
-                    6'd9:font_char=7'h4D; 6'd10:font_char=7'h45; 6'd11:font_char=7'h21;
-                    default:font_char=7'h20;
-                endcase
+                     pix_x >= 11'd175 && pix_x < 11'd625 && pix_y >= 10'd264 && pix_y < 10'd296) begin : blk_flappy_intro_txt
+                reg [5:0] char_off_i;
+                rel_tx = pix_x - 11'd175; rel_ty = pix_y - 10'd264;
+                ch_idx = rel_tx / 38; char_off_i = rel_tx % 38;
+                if (char_off_i < 6'd32) begin
+                    in_text_box = 1'b1; text_outline_en = 1'b1;
+                    font_col = char_off_i / 4; font_row = rel_ty / 4;
+                    case ((ch_idx + cloud_scroll[2:0]) % 6)
+                        6'd0: text_color = 12'hF33;
+                        6'd1: text_color = 12'hF92;
+                        6'd2: text_color = 12'hFF3;
+                        6'd3: text_color = 12'h3F5;
+                        6'd4: text_color = 12'h3DF;
+                        default: text_color = 12'hF5D;
+                    endcase
+                    case (ch_idx)
+                        6'd0:font_char=7'h46; 6'd1:font_char=7'h4C; 6'd2:font_char=7'h41;
+                        6'd3:font_char=7'h50; 6'd4:font_char=7'h5A; 6'd5:font_char=7'h59;
+                        6'd6:font_char=7'h20; 6'd7:font_char=7'h54; 6'd8:font_char=7'h49;
+                        6'd9:font_char=7'h4D; 6'd10:font_char=7'h45; 6'd11:font_char=7'h21;
+                        default:font_char=7'h20;
+                    endcase
+                end
             end
-            // 8. "FRENZY TIME" Rainbow Wave Banner (+20px lower, dark border, extinguishes letter by letter)
+            // 8. "FLAPZY TIME" Rainbow Wave Banner (30px stride = 24px char + 6px gap, readable!)
             else if (active_mode && bonus_active &&
-                     pix_x >= 11'd268 && pix_x < 11'd532 && pix_y >= 10'd100 && pix_y < 10'd148) begin : blk_flapzy_wave
+                     pix_x >= 11'd238 && pix_x < 11'd562 && pix_y >= 10'd100 && pix_y < 10'd148) begin : blk_flapzy_wave
                 reg [3:0] w_phase;
                 reg [9:0] w_y0;
-                rel_tx = pix_x - 11'd268;
-                ch_idx = rel_tx / 24;
+                reg [4:0] char_off_w;
+                rel_tx = pix_x - 11'd238;
+                ch_idx = rel_tx / 30;
+                char_off_w = rel_tx % 30;
                 w_phase = ch_idx[2:0] + cloud_scroll[2:0];
                 case (w_phase[2:0])
                     3'd0: w_y0 = 10'd112;
@@ -797,13 +929,13 @@ module vga_renderer (
                     3'd6: w_y0 = 10'd122;
                     default: w_y0 = 10'd118;
                 endcase
-                if (pix_y >= w_y0 && pix_y < (w_y0 + 10'd24)) begin
+                if (char_off_w < 5'd24 && pix_y >= w_y0 && pix_y < (w_y0 + 10'd24)) begin
                     in_text_box     = 1'b1;
                     text_outline_en = 1'b1;
                     rel_ty          = pix_y - w_y0;
-                    font_col        = (rel_tx % 24) / 3;
+                    font_col        = char_off_w / 3;
                     font_row        = rel_ty / 3;
-                    if (ch_idx[3:0] < frenzy_dim_cnt) begin
+                    if (ch_idx[3:0] < flappy_dim_cnt) begin
                         text_color = 12'h345; // Extinguished letter as time runs down
                     end else begin
                         case ((ch_idx + cloud_scroll[2:0]) % 6)
@@ -816,8 +948,8 @@ module vga_renderer (
                         endcase
                     end
                     case (ch_idx)
-                        6'd0:font_char=7'h46; 6'd1:font_char=7'h52; 6'd2:font_char=7'h45;
-                        6'd3:font_char=7'h4E; 6'd4:font_char=7'h5A; 6'd5:font_char=7'h59;
+                        6'd0:font_char=7'h46; 6'd1:font_char=7'h4C; 6'd2:font_char=7'h41;
+                        6'd3:font_char=7'h50; 6'd4:font_char=7'h5A; 6'd5:font_char=7'h59;
                         6'd6:font_char=7'h20; 6'd7:font_char=7'h54; 6'd8:font_char=7'h49;
                         6'd9:font_char=7'h4D; 6'd10:font_char=7'h45; default:font_char=7'h20;
                     endcase
@@ -1004,6 +1136,7 @@ module vga_renderer (
 
     always @(*) begin
         in_attack_obj = 1'b0; attack_color = 12'h000;
+        in_bonus_buff = 1'b0; bonus_buff_rx = 5'd0; bonus_buff_ry = 5'd0;
         rx = 12'sd0; ry = 10'd0; bx_rel = 10'd0; by_rel = 10'd0;
         cdx = 6'sd0; cdy = 6'sd0; cdist2 = 12'd0;
 
@@ -1022,8 +1155,8 @@ module vga_renderer (
                 end
             end
 
-            // 2. Round Enemy Fireballs (16x16 circle with 3px dark red border)
-            for (idx = 0; idx < 12; idx = idx + 1) begin
+            // 2. Round Enemy Fireballs (24 slots, 16x16 circle with 3px dark red border)
+            for (idx = 0; idx < 24; idx = idx + 1) begin
                 if (eb_act[idx] && (pix_x >= eb_x[idx]) && (pix_x < eb_x[idx] + 11'd16) &&
                                    (pix_y >= eb_y[idx]) && (pix_y < eb_y[idx] + 10'd16)) begin
                     cdx = $signed({1'b0, pix_x - eb_x[idx]}) - 6'sd7;
@@ -1078,36 +1211,21 @@ module vga_renderer (
                 attack_color  = (bx_rel < 10'd3 || bx_rel >= 10'd21 || by_rel < 10'd3 || by_rel >= 10'd21) ? 12'hFFF : 12'hFD2;
             end
 
-            // 5. Bonustime Multi-Pattern Flowers (10 flowers, 24x24, 4 petals + gold center)
-            if (bonus_active) begin : blk_bonus_flowers
-                reg signed [5:0] fdx, fdy;
-                reg [11:0] d_c, d_n, d_s, d_w, d_e;
-                reg [11:0] petal_col;
+            // 5. Bonustime Buff_TA Cards (10 items, 28x28 = 2px white frame + 24x24 Buff_TA sprite)
+            if (bonus_active) begin : blk_bonus_buff_cards
+                reg [4:0] bfx, bfy;
                 for (idx = 0; idx < 10; idx = idx + 1) begin
-                    if (star_act[idx] && (pix_x >= star_x[idx]) && (pix_x < star_x[idx] + 11'd24) &&
-                                         (pix_y >= star_y[idx]) && (pix_y < star_y[idx] + 10'd24)) begin
-                        fdx = $signed({1'b0, pix_x - star_x[idx]}) - 6'sd11;
-                        fdy = $signed({1'b0, pix_y - star_y[idx]}) - 6'sd11;
-                        d_c = (fdx * fdx) + (fdy * fdy);
-                        d_n = (fdx * fdx) + ((fdy + 6'sd6) * (fdy + 6'sd6));
-                        d_s = (fdx * fdx) + ((fdy - 6'sd6) * (fdy - 6'sd6));
-                        d_w = ((fdx + 6'sd6) * (fdx + 6'sd6)) + (fdy * fdy);
-                        d_e = ((fdx - 6'sd6) * (fdx - 6'sd6)) + (fdy * fdy);
-                        case (idx[1:0])
-                            2'd0: petal_col = 12'hF5A; // Pink flower
-                            2'd1: petal_col = 12'hF8C; // Blossom
-                            2'd2: petal_col = 12'h5DF; // Sky blue flower
-                            default: petal_col = 12'hFA4; // Peach flower
-                        endcase
-                        if (d_c <= 12'd16) begin
+                    if (star_act[idx] && (pix_x >= star_x[idx]) && (pix_x < star_x[idx] + 11'd28) &&
+                                         (pix_y >= star_y[idx]) && (pix_y < star_y[idx] + 10'd28)) begin
+                        bfx = pix_x - star_x[idx];
+                        bfy = pix_y - star_y[idx];
+                        if (bfx < 5'd2 || bfx >= 5'd26 || bfy < 5'd2 || bfy >= 5'd26) begin
                             in_attack_obj = 1'b1;
-                            attack_color  = (d_c <= 12'd4) ? 12'hFFF : 12'hFD2; // Yellow stamen
-                        end else if (d_n <= 12'd25 || d_s <= 12'd25 || d_w <= 12'd25 || d_e <= 12'd25) begin
-                            in_attack_obj = 1'b1;
-                            if (d_n >= 12'd17 && d_s >= 12'd17 && d_w >= 12'd17 && d_e >= 12'd17)
-                                attack_color = 12'hFFF; // Crisp white petal outline
-                            else
-                                attack_color = petal_col;
+                            attack_color  = 12'hFFF; // Crisp 2px white frame
+                        end else begin
+                            in_bonus_buff = 1'b1;
+                            bonus_buff_rx = bfx - 5'd2;
+                            bonus_buff_ry = bfy - 5'd2;
                         end
                     end
                 end
@@ -1254,7 +1372,7 @@ module vga_renderer (
                      (pix_y >= (10'd550 - spike_h)) && (pix_y < GROUND_Y);
 
     // Double-Border CTA + Bordered Wings (800x600 centered)
-    wire has_cta = (state == ST_HOME || state == ST_MODE || state == ST_TUTORIAL || state == ST_GAMEOVER);
+    wire has_cta = (state == ST_HOME || state == ST_INPUT || state == ST_MODE || state == ST_TUTORIAL || state == ST_GAMEOVER);
     wire [9:0] cta_y0 = (state == ST_HOME) ? 10'd486 : 10'd446;
     wire [9:0] cta_y1 = cta_y0 + 10'd36;
     wire in_cta_box   = has_cta && (pix_x >= 11'd284 && pix_x < 11'd516 && pix_y >= cta_y0 && pix_y < cta_y1);
@@ -1290,7 +1408,7 @@ module vga_renderer (
         ((state == ST_PLAY)     && show_phase_banner && pix_x >= 11'd292 && pix_x < 11'd508 && pix_y >= 10'd252 && pix_y < 10'd308) ||
         ((state == ST_PLAY)     && show_boss_warning && pix_x >= 11'd220 && pix_x < 11'd580 && pix_y >= 10'd240 && pix_y < 10'd334) ||
         ((state == ST_PLAY)     && boss_victory      && pix_x >= 11'd196 && pix_x < 11'd604 && pix_y >= 10'd166 && pix_y < 10'd218) ||
-        ((state == ST_PLAY)     && bonus_intro       && pix_x >= 11'd192 && pix_x < 11'd608 && pix_y >= 10'd250 && pix_y < 10'd310) ||
+        ((state == ST_PLAY)     && bonus_intro       && pix_x >= 11'd152 && pix_x < 11'd648 && pix_y >= 10'd250 && pix_y < 10'd310) ||
         ((state == ST_PAUSE)    && pix_x >= 11'd296 && pix_x < 11'd504 && pix_y >= 10'd252 && pix_y < 10'd308) ||
         ((state == ST_GAMEOVER) && pix_x >= 11'd264 && pix_x < 11'd536 && pix_y >= 10'd184 && pix_y < 10'd310);
 
@@ -1303,9 +1421,60 @@ module vga_renderer (
         ((state == ST_TUTORIAL) && in_popup && (pix_x < 11'd123 || pix_x >= 11'd677 || pix_y < 10'd93  || pix_y >= 10'd357)) ||
         ((state == ST_PLAY)     && show_phase_banner && in_popup && (pix_x < 11'd295 || pix_x >= 11'd505 || pix_y < 10'd255 || pix_y >= 10'd305)) ||
         ((state == ST_PLAY)     && boss_victory      && in_popup && (pix_x < 11'd200 || pix_x >= 11'd600 || pix_y < 10'd170 || pix_y >= 10'd214)) ||
-        ((state == ST_PLAY)     && bonus_intro       && in_popup && (pix_x < 11'd196 || pix_x >= 11'd604 || pix_y < 10'd254 || pix_y >= 10'd306)) ||
+        ((state == ST_PLAY)     && bonus_intro       && in_popup && (pix_x < 11'd156 || pix_x >= 11'd644 || pix_y < 10'd254 || pix_y >= 10'd306)) ||
         ((state == ST_PAUSE)    && in_popup && (pix_x < 11'd299 || pix_x >= 11'd501 || pix_y < 10'd255 || pix_y >= 10'd305)) ||
         ((state == ST_GAMEOVER) && in_popup && (pix_x < 11'd267 || pix_x >= 11'd533 || pix_y < 10'd187 || pix_y >= 10'd307));
+
+    // InputSelect Cards & Pixel-Art Icons (800x600)
+    wire in_inp_left  = (state == ST_INPUT) && (pix_x >= 11'd92  && pix_x < 11'd348 && pix_y >= 10'd76  && pix_y < 10'd300);
+    wire in_inp_right = (state == ST_INPUT) && (pix_x >= 11'd452 && pix_x < 11'd708 && pix_y >= 10'd76  && pix_y < 10'd300);
+    wire in_inp_panel = (state == ST_INPUT) && (pix_x >= 11'd156 && pix_x < 11'd644 && pix_y >= 10'd322 && pix_y < 10'd414);
+
+    // Left Card Icon: Microphone + Sound Waves + Gyro PCB
+    wire in_mic_head  = in_inp_left && (pix_x >= 11'd144 && pix_x < 11'd172 && pix_y >= 10'd134 && pix_y < 10'd184);
+    wire in_mic_grill = in_mic_head && (pix_y < 10'd162) && (pix_y[2:0] == 3'd2);
+    wire in_mic_stand = in_inp_left && (
+                        (pix_x >= 11'd136 && pix_x < 11'd180 && pix_y >= 10'd176 && pix_y < 10'd194 &&
+                         (pix_x < 11'd142 || pix_x >= 11'd174 || pix_y >= 10'd188)) ||
+                        (pix_x >= 11'd154 && pix_x < 11'd162 && pix_y >= 10'd194 && pix_y < 10'd216) ||
+                        (pix_x >= 11'd140 && pix_x < 11'd176 && pix_y >= 10'd216 && pix_y < 10'd224));
+    wire in_snd_wave  = in_inp_left && (
+                        (pix_x >= 11'd182 && pix_x < 11'd186 && pix_y >= 10'd148 && pix_y < 10'd170) ||
+                        (pix_x >= 11'd192 && pix_x < 11'd196 && pix_y >= 10'd140 && pix_y < 10'd178) ||
+                        (pix_x >= 11'd202 && pix_x < 11'd206 && pix_y >= 10'd132 && pix_y < 10'd186));
+    wire in_gyro_pcb  = in_inp_left && (pix_x >= 11'd228 && pix_x < 11'd296 && pix_y >= 10'd148 && pix_y < 10'd204);
+    wire in_gyro_chip = in_inp_left && (pix_x >= 11'd250 && pix_x < 11'd274 && pix_y >= 10'd164 && pix_y < 10'd188);
+    wire in_gyro_arr  = in_inp_left && (
+                        (pix_x >= 11'd256 && pix_x < 11'd268 && pix_y >= 10'd132 && pix_y < 10'd142) ||
+                        (pix_x >= 11'd256 && pix_x < 11'd268 && pix_y >= 10'd210 && pix_y < 10'd220) ||
+                        (pix_x >= 11'd214 && pix_x < 11'd224 && pix_y >= 10'd170 && pix_y < 10'd182) ||
+                        (pix_x >= 11'd300 && pix_x < 11'd310 && pix_y >= 10'd170 && pix_y < 10'd182));
+
+    // Right Card Icon: 4-Way Arrowpad Keycaps + Spacebar
+    wire in_key_up    = in_inp_right && (pix_x >= 11'd562 && pix_x < 11'd598 && pix_y >= 10'd126 && pix_y < 10'd162);
+    wire in_key_lt    = in_inp_right && (pix_x >= 11'd520 && pix_x < 11'd556 && pix_y >= 10'd168 && pix_y < 10'd204);
+    wire in_key_dn    = in_inp_right && (pix_x >= 11'd562 && pix_x < 11'd598 && pix_y >= 10'd168 && pix_y < 10'd204);
+    wire in_key_rt    = in_inp_right && (pix_x >= 11'd604 && pix_x < 11'd640 && pix_y >= 10'd168 && pix_y < 10'd204);
+    wire in_key_sp    = in_inp_right && (pix_x >= 11'd520 && pix_x < 11'd640 && pix_y >= 10'd216 && pix_y < 10'd240);
+    wire in_any_key   = in_key_up || in_key_lt || in_key_dn || in_key_rt || in_key_sp;
+    wire in_key_bdr   = (in_key_up && (pix_x < 11'd565 || pix_x >= 11'd595 || pix_y < 10'd129 || pix_y >= 10'd159)) ||
+                        (in_key_lt && (pix_x < 11'd523 || pix_x >= 11'd553 || pix_y < 10'd171 || pix_y >= 10'd201)) ||
+                        (in_key_dn && (pix_x < 11'd565 || pix_x >= 11'd595 || pix_y < 10'd171 || pix_y >= 10'd201)) ||
+                        (in_key_rt && (pix_x < 11'd607 || pix_x >= 11'd637 || pix_y < 10'd171 || pix_y >= 10'd201)) ||
+                        (in_key_sp && (pix_x < 11'd523 || pix_x >= 11'd637 || pix_y < 10'd219 || pix_y >= 10'd237));
+    wire in_key_glyph = (in_key_up && (pix_x >= 11'd574 && pix_x < 11'd586 && pix_y >= 10'd136 && pix_y < 10'd152 &&
+                                       ((pix_y < 10'd144 && (pix_x >= (11'd580 - (pix_y - 10'd136))) && (pix_x <= (11'd580 + (pix_y - 10'd136)))) ||
+                                        (pix_y >= 10'd144 && pix_x >= 11'd578 && pix_x < 11'd582)))) ||
+                        (in_key_dn && (pix_x >= 11'd574 && pix_x < 11'd586 && pix_y >= 10'd178 && pix_y < 10'd194 &&
+                                       ((pix_y >= 10'd186 && (pix_x >= (11'd580 - (10'd193 - pix_y))) && (pix_x <= (11'd580 + (10'd193 - pix_y)))) ||
+                                        (pix_y < 10'd186 && pix_x >= 11'd578 && pix_x < 11'd582)))) ||
+                        (in_key_lt && (pix_x >= 11'd530 && pix_x < 11'd546 && pix_y >= 10'd180 && pix_y < 10'd192 &&
+                                       ((pix_x < 11'd538 && (pix_y >= (10'd186 - (pix_x - 11'd530))) && (pix_y <= (10'd186 + (pix_x - 11'd530)))) ||
+                                        (pix_x >= 11'd538 && pix_y >= 10'd184 && pix_y < 10'd188)))) ||
+                        (in_key_rt && (pix_x >= 11'd614 && pix_x < 11'd630 && pix_y >= 10'd180 && pix_y < 10'd192 &&
+                                       ((pix_x >= 11'd622 && (pix_y >= (10'd186 - (11'd629 - pix_x))) && (pix_y <= (10'd186 + (11'd629 - pix_x)))) ||
+                                        (pix_x < 11'd622 && pix_y >= 10'd184 && pix_y < 10'd188)))) ||
+                        (in_key_sp && (pix_x >= 11'd548 && pix_x < 11'd612 && pix_y >= 10'd226 && pix_y < 10'd230));
 
     // ModeSelect Cards (800x600)
     wire in_card_left  = (state == ST_MODE) && (pix_x >= 11'd92  && pix_x < 11'd324 && pix_y >= 10'd68 && pix_y < 10'd236);
@@ -1367,7 +1536,7 @@ module vga_renderer (
         ((pix_y < 10'd220) ? 12'h4BC : (pix_y < 10'd400) ? 12'h6DE : 12'h9EF);
 
     // Voice Meter Bar: inside Top HUD Bar during PLAY/PAUSE (X=64..320, Y=44..60) or top-left in MODE/TUTORIAL
-    wire show_mic      = (state != ST_HOME);
+    wire show_mic      = (state != ST_HOME) && (state != ST_INPUT);
     wire [10:0] mic_x0 = in_hud_area ? 11'd64 : 11'd16;
     wire [9:0]  mic_y0 = in_hud_area ? 10'd44 : 10'd14;
     wire in_mic_box    = show_mic && (pix_x >= mic_x0) && (pix_x < mic_x0 + 11'd260) &&
@@ -1397,7 +1566,38 @@ module vga_renderer (
 
         if (in_hud_elem)             bg_rgb = hud_elem_col;
 
-        if (in_card_left) begin
+        if (in_inp_left) begin
+            if (pix_x < 11'd95 || pix_x >= 11'd345 || pix_y < 10'd79 || pix_y >= 10'd297)
+                bg_rgb = (!input_mode) ? 12'hFD2 : 12'h555;
+            else if (in_mic_grill || in_gyro_chip)
+                bg_rgb = (!input_mode) ? 12'h123 : 12'h333;
+            else if (in_mic_head || in_mic_stand)
+                bg_rgb = (!input_mode) ? 12'hCDE : 12'h888;
+            else if (in_snd_wave)
+                bg_rgb = (!input_mode) ? 12'h3F5 : 12'h777;
+            else if (in_gyro_pcb)
+                bg_rgb = (!input_mode) ? 12'h285 : 12'h555;
+            else if (in_gyro_arr)
+                bg_rgb = (!input_mode) ? 12'hFD2 : 12'h888;
+            else
+                bg_rgb = (!input_mode) ? 12'h136 : 12'h222;
+        end else if (in_inp_right) begin
+            if (pix_x < 11'd455 || pix_x >= 11'd705 || pix_y < 10'd79 || pix_y >= 10'd297)
+                bg_rgb = (input_mode) ? 12'hFD2 : 12'h555;
+            else if (in_key_glyph)
+                bg_rgb = (input_mode) ? 12'hFD2 : 12'h999;
+            else if (in_key_bdr)
+                bg_rgb = (input_mode) ? 12'h223 : 12'h333;
+            else if (in_any_key)
+                bg_rgb = (input_mode) ? 12'h458 : 12'h555;
+            else
+                bg_rgb = (input_mode) ? 12'h215 : 12'h222;
+        end else if (in_inp_panel) begin
+            if (pix_x < 11'd159 || pix_x >= 11'd641 || pix_y < 10'd325 || pix_y >= 10'd411)
+                bg_rgb = 12'h6EF;
+            else
+                bg_rgb = 12'h113;
+        end else if (in_card_left) begin
             if (pix_x < 11'd95 || pix_x >= 11'd321 || pix_y < 10'd71 || pix_y >= 10'd233)
                 bg_rgb = (!active_mode) ? 12'hFD2 : 12'h555;
             else if (in_pipe_bg)
@@ -1462,6 +1662,8 @@ module vga_renderer (
                 {vga_r, vga_g, vga_b} <= boss_rgb;
             end else if (bird_pixel_on) begin
                 {vga_r, vga_g, vga_b} <= bird_rgb;
+            end else if (in_bonus_buff) begin
+                {vga_r, vga_g, vga_b} <= bonus_buff_rgb;
             end else begin
                 {vga_r, vga_g, vga_b} <= bg_rgb;
             end

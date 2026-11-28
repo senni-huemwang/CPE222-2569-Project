@@ -18,6 +18,11 @@ module game_engine (
     input  wire        btn_fly_rise,
     input  wire        btn_shoot,
     input  wire        btn_shoot_rise,
+    input  wire        key_up,
+    input  wire        key_down,
+    input  wire        key_left,
+    input  wire        key_right,
+    input  wire        input_sw,        // SW[8]: 0=Board(Voice+Gyro), 1=Keyboard Arrowpad
     input  wire signed [7:0] acl_x,     // Accelerometer X for Bonustime
     input  wire signed [7:0] acl_y,     // Accelerometer Y for Bonustime
     input  wire        mode_sw,         // SW[0]: 0=Classic, 1=Attack
@@ -25,9 +30,10 @@ module game_engine (
     input  wire [1:0]  diff_sw,         // SW[6:5]
     input  wire        pause_sw,        // SW[15]
     input  wire        cheat_kill_sw,   // SW[14]: Kill all enemies & Boss in scene
-    input  wire        cheat_frenzy_sw, // SW[13]: Enter FRENZY Time automatically
+    input  wire        cheat_flappy_sw, // SW[13]: Enter FLAPPY Time automatically
     // Shared State
-    output reg  [2:0]  state,           // 0=HOME,1=MODE,2=TUTORIAL,3=PLAY,4=PAUSE,5=GAMEOVER
+    output reg  [2:0]  state,           // 0=HOME,1=INPUT,2=MODE,3=TUTORIAL,4=PLAY,5=PAUSE,6=GAMEOVER
+    output reg         input_mode,      // 0=Board(Voice+Gyro), 1=Keyboard Arrowpad
     output reg         active_mode,
     output reg  [9:0]  bird_x,
     output wire [9:0]  bird_y,
@@ -55,9 +61,9 @@ module game_engine (
     output reg  [15:0] pb_act,          // 16 player bullets
     output wire [159:0] pb_x_flat,      // 16 x 10-bit
     output wire [159:0] pb_y_flat,      // 16 x 10-bit
-    output reg  [11:0] eb_act,          // 12 enemy bullets
-    output wire [119:0] eb_x_flat,
-    output wire [119:0] eb_y_flat,
+    output reg  [23:0] eb_act,          // 24 enemy bullets
+    output wire [239:0] eb_x_flat,
+    output wire [239:0] eb_y_flat,
     output reg         boss_active,
     output reg  [9:0]  boss_x,
     output reg  [9:0]  boss_y,
@@ -81,8 +87,8 @@ module game_engine (
     output reg  [2:0]  letter_idx,      // 0..5
     output wire        bonus_intro,
     output wire        bonus_active,
-    output wire [3:0]  frenzy_dim_cnt,  // 0..11 letters extinguished
-    output reg  [9:0]  star_act,        // 10 bonus flowers
+    output wire [3:0]  flappy_dim_cnt,  // 0..11 letters extinguished
+    output reg  [9:0]  star_act,        // 10 bonus items
     output wire [99:0] star_x_flat,
     output wire [99:0] star_y_flat,
     // Audio SFX
@@ -91,11 +97,12 @@ module game_engine (
     output reg         sfx_hit
 );
     localparam [2:0] ST_HOME     = 3'd0,
-                     ST_MODE     = 3'd1,
-                     ST_TUTORIAL = 3'd2,
-                     ST_PLAY     = 3'd3,
-                     ST_PAUSE    = 3'd4,
-                     ST_GAMEOVER = 3'd5;
+                     ST_INPUT    = 3'd1,
+                     ST_MODE     = 3'd2,
+                     ST_TUTORIAL = 3'd3,
+                     ST_PLAY     = 3'd4,
+                     ST_PAUSE    = 3'd5,
+                     ST_GAMEOVER = 3'd6;
 
     localparam integer TOP_Y        = 74;  // Below Feeding-Frenzy top HUD bar
     localparam integer GROUND_Y     = 552;
@@ -139,9 +146,9 @@ module game_engine (
     reg        [9:0]  pb_x [0:15];
     reg        [9:0]  pb_y [0:15];
     reg signed [3:0]  pb_vy [0:15];
-    reg        [9:0]  eb_x [0:11];
-    reg        [9:0]  eb_y [0:11];
-    reg signed [3:0]  eb_vy [0:11];
+    reg        [9:0]  eb_x [0:23];
+    reg        [9:0]  eb_y [0:23];
+    reg signed [3:0]  eb_vy [0:23];
     reg        [9:0]  star_x [0:9];
     reg        [9:0]  star_y [0:9];
 
@@ -155,7 +162,7 @@ module game_engine (
             assign pb_x_flat[g*10 +: 10] = pb_x[g];
             assign pb_y_flat[g*10 +: 10] = pb_y[g];
         end
-        for (g = 0; g < 12; g = g + 1) begin : gen_eb_pack
+        for (g = 0; g < 24; g = g + 1) begin : gen_eb_pack
             assign eb_x_flat[g*10 +: 10] = eb_x[g];
             assign eb_y_flat[g*10 +: 10] = eb_y[g];
         end
@@ -186,9 +193,11 @@ module game_engine (
     reg       bonus_pending;
     reg [7:0] bonus_intro_cnt;
     reg [9:0] bonus_timer;
+    reg [9:0] star_base_x [0:9];
     reg [9:0] star_base_y [0:9];
-    reg       cheat_kill_d, cheat_frenzy_d;
-    reg       cheat_kill_latched, cheat_frenzy_latched;
+    reg [7:0] star_life   [0:9];
+    reg       cheat_kill_d, cheat_flappy_d;
+    reg       cheat_kill_latched, cheat_flappy_latched;
 
     assign player_invuln     = (invuln_cnt != 9'd0) && invuln_cnt[2];
     assign triple_on         = (triple_timer != 9'd0);
@@ -202,7 +211,7 @@ module game_engine (
     assign bonus_intro       = (bonus_intro_cnt != 8'd0);
     assign bonus_active      = (bonus_timer != 10'd0);
     wire [9:0] bonus_elapsed = bonus_active ? (10'd600 - bonus_timer) : 10'd0;
-    assign frenzy_dim_cnt    = (bonus_elapsed >= 10'd594) ? 4'd11 : (bonus_elapsed / 10'd54);
+    assign flappy_dim_cnt    = (bonus_elapsed >= 10'd594) ? 4'd11 : (bonus_elapsed / 10'd54);
 
     function signed [9:0] wave_sin;
         input [3:0] p;
@@ -235,16 +244,16 @@ module game_engine (
     wire [9:0] rand_mod   = (rand_raw >= range_w) ? (rand_raw - range_w) : rand_raw;
     wire [9:0] next_gap_y = 10'd120 + rand_mod;
 
-    // Edge latches (Mic disabled during FRENZY mode)
+    // Edge latches (Mic disabled during FLAPPY mode)
     reg prev_voice, confirm_latched, fly_rise_latched, shoot_rise_latched;
-    wire in_frenzy_mode = bonus_intro | bonus_active;
-    wire ctrl_hold      = (~in_frenzy_mode) & (voice_active | btn_fly);
-    wire voice_rise     = (~in_frenzy_mode) & voice_active & ~prev_voice;
+    wire in_flappy_mode = bonus_intro | bonus_active;
+    wire ctrl_hold      = (~in_flappy_mode) & (voice_active | btn_fly);
+    wire voice_rise     = (~in_flappy_mode) & voice_active & ~prev_voice;
 
     reg [5:0] anim_cnt, go_cooldown;
     reg [4:0] flap_sfx_cd;
 
-    assign bird_pose = (state == ST_HOME || state == ST_MODE || state == ST_TUTORIAL) ? anim_cnt[4] :
+    assign bird_pose = (state == ST_HOME || state == ST_INPUT || state == ST_MODE || state == ST_TUTORIAL) ? anim_cnt[4] :
                        (state == ST_GAMEOVER) ? 1'b0 :
                        (ctrl_hold || (vel_y < 10'sd0) || bonus_active || bonus_intro) ? anim_cnt[3] : 1'b0;
 
@@ -281,31 +290,37 @@ module game_engine (
         end
     endtask
 
-    task start_frenzy_intro;
+    task start_flappy_intro;
         begin
-            bonus_intro_cnt <= 8'd240; // 4-second FRENZY TIME! intro animation
+            bonus_intro_cnt <= 8'd240; // 4-second FLAPPY TIME! intro animation
             bonus_pending   <= 1'b0;
-            eb_act          <= 12'd0;
-            pb_act          <= 12'd0;
+            eb_act          <= 24'd0;
+            pb_act          <= 16'd0;
             letter_act      <= 1'b0;
             buff_act        <= 1'b0;
             sfx_score       <= 1'b1;
         end
     endtask
 
-    function [9:0] pattern_flower_y;
-        input [3:0] idx;
-        input [1:0] pat;
-        input [6:0] rnd;
-        reg [9:0] val;
+    // Scattered 5x2 zone spawner for Bonustime Buff_TA items (forces player to move around!)
+    function [9:0] scatter_x;
+        input [3:0] zone;
+        input [5:0] jit;
+        reg [2:0] col_z;
         begin
-            case (pat)
-                2'd3: val = idx[0] ? 10'd185 : 10'd385; // Wide opposing waves
-                2'd2: val = 10'd145 + ((idx < 4'd5) ? (idx * 10'd64) : ((4'd9 - idx) * 10'd64)); // V-sweep
-                2'd1: val = 10'd138 + (idx * 10'd34); // Full-map staircase (138..444)
-                default: val = idx[0] ? (10'd140 + {3'b000, rnd}) : (10'd330 + {3'b000, rnd}); // Dual high/low lanes
-            endcase
-            pattern_flower_y = val;
+            col_z = (zone >= 4'd5) ? (zone - 4'd5) : zone[2:0];
+            scatter_x = 10'd56 + (col_z * 10'd136) + {4'd0, jit}; // 56..716 across 5 columns
+        end
+    endfunction
+
+    function [9:0] scatter_y;
+        input [3:0] zone;
+        input [6:0] jit;
+        begin
+            if (zone >= 4'd5)
+                scatter_y = 10'd300 + {3'd0, jit}; // Lower half: 300..427
+            else
+                scatter_y = 10'd110 + {3'd0, jit}; // Upper half: 110..237
         end
     endfunction
 
@@ -374,7 +389,7 @@ module game_engine (
         reg done;
         begin
             done = 1'b0;
-            for (idx = 0; idx < 12; idx = idx + 1) begin
+            for (idx = 0; idx < 24; idx = idx + 1) begin
                 if (!done && !eb_act[idx]) begin
                     eb_act[idx] = 1'b1;
                     eb_x[idx]   = ex;
@@ -393,11 +408,14 @@ module game_engine (
     reg signed [3:0]  aim_vy;
     reg [5:0]         next_flapzy;
     reg               letter_just_spawned;
+    reg [9:0]         spawn_nx, spawn_ny;
+    reg [3:0]         spawn_zone;
     integer           i, j;
 
     always @(posedge clk) begin
         if (rst) begin
             state              <= ST_HOME;
+            input_mode         <= 1'b0;
             active_mode        <= 1'b0;
             bird_x             <= 10'd110;
             bird_y_fp          <= 15'sd260 <<< 4;
@@ -422,7 +440,7 @@ module game_engine (
             cycle_num          <= 4'd0;
             en_act             <= 8'd0;
             pb_act             <= 16'd0;
-            eb_act             <= 12'd0;
+            eb_act             <= 24'd0;
             boss_active        <= 1'b0;
             boss_x             <= 10'd620;
             boss_y             <= 10'd200;
@@ -453,11 +471,11 @@ module game_engine (
             bonus_timer        <= 10'd0;
             star_act           <= 10'd0;
             lfsr               <= 16'hACE1;
-            prev_voice         <= 1'b0;
-            cheat_kill_d       <= 1'b0;
-            cheat_frenzy_d     <= 1'b0;
-            cheat_kill_latched <= 1'b0;
-            cheat_frenzy_latched <= 1'b0;
+            prev_voice           <= 1'b0;
+            cheat_kill_d         <= 1'b0;
+            cheat_flappy_d       <= 1'b0;
+            cheat_kill_latched   <= 1'b0;
+            cheat_flappy_latched <= 1'b0;
             confirm_latched    <= 1'b0;
             fly_rise_latched   <= 1'b0;
             shoot_rise_latched <= 1'b0;
@@ -476,12 +494,12 @@ module game_engine (
 
             prev_voice     <= voice_active;
             cheat_kill_d   <= cheat_kill_sw;
-            cheat_frenzy_d <= cheat_frenzy_sw;
-            if (btn_confirm_rise)              confirm_latched      <= 1'b1;
-            if (btn_fly_rise || voice_rise)    fly_rise_latched     <= 1'b1;
-            if (btn_shoot_rise)                shoot_rise_latched   <= 1'b1;
+            cheat_flappy_d <= cheat_flappy_sw;
+            if (btn_confirm_rise)                   confirm_latched      <= 1'b1;
+            if (btn_fly_rise || voice_rise)         fly_rise_latched     <= 1'b1;
+            if (btn_shoot_rise)                     shoot_rise_latched   <= 1'b1;
             if (cheat_kill_sw && !cheat_kill_d)     cheat_kill_latched   <= 1'b1;
-            if (cheat_frenzy_sw && !cheat_frenzy_d) cheat_frenzy_latched <= 1'b1;
+            if (cheat_flappy_sw && !cheat_flappy_d) cheat_flappy_latched <= 1'b1;
 
             if (frame_tick) begin
                 anim_cnt <= anim_cnt + 6'd1;
@@ -492,6 +510,14 @@ module game_engine (
                         bird_x <= 10'd110;
                         idle_offset = anim_cnt[5] ? (10'd16 - {4'd0, anim_cnt[4:1]}) : ({4'd0, anim_cnt[4:1]});
                         bird_y_fp   <= $signed({1'b0, (10'd240 + idle_offset), 4'b0000});
+                        if (confirm_latched) begin
+                            state     <= ST_INPUT;
+                            sfx_score <= 1'b1;
+                        end
+                    end
+
+                    ST_INPUT: begin
+                        input_mode <= input_sw;
                         if (confirm_latched) begin
                             state     <= ST_MODE;
                             sfx_score <= 1'b1;
@@ -530,7 +556,7 @@ module game_engine (
                             cycle_num        <= 4'd0;
                             boss_active        <= 1'b0;
                             pb_act             <= 16'd0;
-                            eb_act             <= 12'd0;
+                            eb_act             <= 24'd0;
                             buff_act           <= 1'b0;
                             boss_pat           <= 3'd0;
                             boss_hit_cnt       <= 5'd0;
@@ -598,11 +624,11 @@ module game_engine (
                                     wave_in_cycle     <= 2'd0;
                                     phase_banner_cnt  <= 8'd120;
                                     spawn_wave(cycle_num + 4'd1, 2'd0);
-                                    if (bonus_pending) start_frenzy_intro();
+                                    if (bonus_pending) start_flappy_intro();
                                 end
                             end
                             // =================================================
-                            // FRENZY INTRO ANIMATION (4s: "FRENZY TIME!" + Bird Aura Ascent)
+                            // FLAPPY INTRO ANIMATION (4s: "FLAPPY TIME!" + Bird Aura Ascent)
                             // =================================================
                             else if (bonus_intro) begin
                                 bonus_intro_cnt <= bonus_intro_cnt - 8'd1;
@@ -623,14 +649,16 @@ module game_engine (
                                     bird_y_fp   <= 15'sd260 <<< 4;
                                     for (i = 0; i < 10; i = i + 1) begin
                                         star_act[i]    <= 1'b1;
-                                        star_x[i]      <= 10'd740 + (i * 10'd76);
-                                        star_base_y[i] <= pattern_flower_y(i[3:0], 2'd3, lfsr[6:0]);
-                                        star_y[i]      <= pattern_flower_y(i[3:0], 2'd3, lfsr[6:0]);
+                                        star_base_x[i] <= scatter_x(i[3:0], (lfsr[5:0] ^ {i[3:0], 2'd1}));
+                                        star_base_y[i] <= scatter_y(i[3:0], (lfsr[6:0] ^ {i[3:0], 3'd3}));
+                                        star_x[i]      <= scatter_x(i[3:0], (lfsr[5:0] ^ {i[3:0], 2'd1}));
+                                        star_y[i]      <= scatter_y(i[3:0], (lfsr[6:0] ^ {i[3:0], 3'd3}));
+                                        star_life[i]   <= 8'd140 + (i[3:0] * 8'd11);
                                     end
                                 end
                             end
                             // =================================================
-                            // FRENZY TIME (Light Sky #b8edff + Sun + 10 Multi-Pattern Flowers + Calibrated Gyro/ACL)
+                            // FLAPPY TIME (Light Sky #b8edff + Sun + 10 Scattered Buff_TA Items)
                             // =================================================
                             else if (bonus_active) begin
                                 bonus_timer <= bonus_timer - 10'd1;
@@ -640,40 +668,63 @@ module game_engine (
                                     bird_x      <= 10'd110;
                                 end
 
-                                // Full-map 2D movement from calibrated Accelerometer (VGA at TOP: swapped X/Y)
-                                if (tilt_x > 8'sd6) begin
-                                    if (bird_x < 10'd720)
-                                        bird_x <= bird_x + ((tilt_x > 8'sd24) ? 10'd6 : 10'd3);
-                                end else if (tilt_x < -8'sd6) begin
-                                    if (bird_x > 10'd16)
-                                        bird_x <= bird_x - ((tilt_x < -8'sd24) ? 10'd6 : 10'd3);
+                                // Full-map 2D movement: Keyboard Arrowpad OR Calibrated Accelerometer
+                                if (input_mode) begin
+                                    if (key_right && bird_x < 10'd720)      bird_x <= bird_x + 10'd5;
+                                    else if (key_left && bird_x > 10'd16)   bird_x <= bird_x - 10'd5;
+                                    if (key_up && bird_y > (TOP_Y + 4))     bird_y_fp <= bird_y_fp - 15'sd80;
+                                    else if (key_down && bird_y < (GROUND_Y - 68)) bird_y_fp <= bird_y_fp + 15'sd80;
+                                end else begin
+                                    if (tilt_x > 8'sd6) begin
+                                        if (bird_x < 10'd720)
+                                            bird_x <= bird_x + ((tilt_x > 8'sd24) ? 10'd6 : 10'd3);
+                                    end else if (tilt_x < -8'sd6) begin
+                                        if (bird_x > 10'd16)
+                                            bird_x <= bird_x - ((tilt_x < -8'sd24) ? 10'd6 : 10'd3);
+                                    end
+
+                                    if (tilt_y < -8'sd6) begin
+                                        if (bird_y > (TOP_Y + 4))
+                                            bird_y_fp <= bird_y_fp - ((tilt_y < -8'sd24) ? 15'sd96 : 15'sd48);
+                                    end else if (tilt_y > 8'sd6) begin
+                                        if (bird_y < (GROUND_Y - 68))
+                                            bird_y_fp <= bird_y_fp + ((tilt_y > 8'sd24) ? 15'sd96 : 15'sd48);
+                                    end
                                 end
 
-                                if (tilt_y < -8'sd6) begin
-                                    if (bird_y > (TOP_Y + 4))
-                                        bird_y_fp <= bird_y_fp - ((tilt_y < -8'sd24) ? 15'sd96 : 15'sd48);
-                                end else if (tilt_y > 8'sd6) begin
-                                    if (bird_y < (GROUND_Y - 68))
-                                        bird_y_fp <= bird_y_fp + ((tilt_y > 8'sd24) ? 15'sd96 : 15'sd48);
-                                end
-
-                                // Move 10 Multi-Pattern Bonus Flowers & Collect
+                                // Scattered Pop-Up Buff_TA Items (Hover in place + Respawn across zones)
                                 for (i = 0; i < 10; i = i + 1) begin
                                     if (star_act[i]) begin
-                                        if (star_x[i] <= 10'd8) begin
-                                            star_x[i]      <= 10'd790;
-                                            star_base_y[i] <= pattern_flower_y(i[3:0], bonus_timer[7:6], (lfsr[6:0] ^ {i[3:0], 3'd2}));
+                                        if (((star_x[i] + 10'd28) >= hit_x_l) && (star_x[i] < hit_x_r) &&
+                                            ((star_y[i] + 10'd28) >= hit_y_t) && (star_y[i] < hit_y_b)) begin
+                                            score     <= score + 14'd15;
+                                            if ((score + 14'd15) > high_score) high_score <= score + 14'd15;
+                                            sfx_score <= 1'b1;
+                                            spawn_zone = (i[3:0] + lfsr[3:0] + anim_cnt[3:0]) % 4'd10;
+                                            spawn_nx   = scatter_x(spawn_zone, lfsr[9:4]);
+                                            spawn_ny   = scatter_y(spawn_zone, lfsr[12:6]);
+                                            if ((spawn_nx + 10'd100 > bird_x) && (bird_x + 10'd100 > spawn_nx))
+                                                spawn_nx = (bird_x < 10'd400) ? (10'd720 - spawn_nx[8:0]) : (10'd60 + spawn_nx[7:0]);
+                                            star_base_x[i] <= spawn_nx;
+                                            star_base_y[i] <= spawn_ny;
+                                            star_x[i]      <= spawn_nx;
+                                            star_y[i]      <= spawn_ny;
+                                            star_life[i]   <= 8'd180 + {2'b00, lfsr[5:0]};
+                                        end else if (star_life[i] == 8'd0) begin
+                                            spawn_zone = (i[3:0] + lfsr[3:0] + 4'd3) % 4'd10;
+                                            spawn_nx   = scatter_x(spawn_zone, lfsr[11:6]);
+                                            spawn_ny   = scatter_y(spawn_zone, lfsr[14:8]);
+                                            if ((spawn_nx + 10'd100 > bird_x) && (bird_x + 10'd100 > spawn_nx))
+                                                spawn_nx = (bird_x < 10'd400) ? (10'd720 - spawn_nx[8:0]) : (10'd60 + spawn_nx[7:0]);
+                                            star_base_x[i] <= spawn_nx;
+                                            star_base_y[i] <= spawn_ny;
+                                            star_x[i]      <= spawn_nx;
+                                            star_y[i]      <= spawn_ny;
+                                            star_life[i]   <= 8'd180 + {2'b00, lfsr[5:0]};
                                         end else begin
-                                            star_x[i] <= star_x[i] - 10'd4;
-                                            star_y[i] <= $signed({1'b0, star_base_y[i]}) + wave_sin(star_x[i][6:3] + anim_cnt[5:2] + i[3:0]);
-                                            if (((star_x[i] + 10'd24) >= hit_x_l) && (star_x[i] < hit_x_r) &&
-                                                ((star_y[i] + 10'd24) >= hit_y_t) && (star_y[i] < hit_y_b)) begin
-                                                score     <= score + 14'd15;
-                                                if ((score + 14'd15) > high_score) high_score <= score + 14'd15;
-                                                sfx_score <= 1'b1;
-                                                star_x[i]      <= 10'd790;
-                                                star_base_y[i] <= pattern_flower_y(i[3:0], bonus_timer[7:6], (lfsr[6:0] ^ {i[3:0], 3'd5}));
-                                            end
+                                            star_life[i] <= star_life[i] - 8'd1;
+                                            star_x[i]    <= $signed({1'b0, star_base_x[i]}) + (wave_sin(anim_cnt[5:2] + i[3:0]) >>> 2);
+                                            star_y[i]    <= $signed({1'b0, star_base_y[i]}) + (wave_sin(anim_cnt[5:2] + i[3:0] + 4'd4) >>> 2);
                                         end
                                     end
                                 end
@@ -682,10 +733,20 @@ module game_engine (
                             // NORMAL GAMEPLAY (Classic or Attack)
                             // =================================================
                             else begin
-                                if (bird_x > 10'd110) bird_x <= bird_x - 10'd4;
-                                else                  bird_x <= 10'd110;
+                                if (input_mode && active_mode) begin
+                                    // Keyboard Arrowpad 2D movement in Attack Mode
+                                    if (key_right && bird_x < 10'd680)    bird_x <= bird_x + 10'd4;
+                                    else if (key_left && bird_x > 10'd16) bird_x <= bird_x - 10'd4;
+                                end else begin
+                                    if (bird_x > 10'd110) bird_x <= bird_x - 10'd4;
+                                    else                  bird_x <= 10'd110;
+                                end
 
-                                if (mode_edge) begin
+                                if (input_mode && active_mode) begin
+                                    if (key_up)        next_vel = -10'sd56;
+                                    else if (key_down) next_vel =  10'sd56;
+                                    else               next_vel =  10'sd0;
+                                end else if (mode_edge) begin
                                     if (fly_rise_latched) begin
                                         next_vel = -10'sd76;
                                         sfx_flap <= 1'b1;
@@ -755,10 +816,10 @@ module game_engine (
                                     floor_hazard        <= 1'b0;
                                     letter_just_spawned  = 1'b0;
 
-                                    // Cheat Switches (SW13 = Auto FRENZY TIME, SW14 = Kill All Enemies & Boss)
-                                    if (cheat_frenzy_latched) begin
+                                    // Cheat Switches (SW13 = Auto FLAPPY TIME, SW14 = Kill All Enemies & Boss)
+                                    if (cheat_flappy_latched) begin
                                         flapzy_mask <= 6'b111111;
-                                        start_frenzy_intro();
+                                        start_flappy_intro();
                                     end else if (cheat_kill_latched) begin
                                         eb_act <= 12'd0;
                                         if (en_act != 8'd0) begin
@@ -892,39 +953,45 @@ module game_engine (
                                                         en_dir[j] <= ~en_dir[j];
                                                     else if (en_dir[j]) begin
                                                         if (en_y[j] <= 10'd88) en_dir[j] <= 1'b0;
-                                                        else en_y[j] <= en_y[j] - ((cycle_num == 0) ? 10'd2 : (cycle_num == 1) ? 10'd3 : (cycle_num == 2) ? 10'd4 : 10'd5);
+                                                        else en_y[j] <= en_y[j] - ((cycle_num == 0) ? 10'd3 : (cycle_num == 1) ? 10'd4 : (cycle_num == 2) ? 10'd5 : 10'd6);
                                                     end else begin
                                                         if (en_y[j] >= 10'd490) en_dir[j] <= 1'b1;
-                                                        else en_y[j] <= en_y[j] + ((cycle_num == 0) ? 10'd2 : (cycle_num == 1) ? 10'd3 : (cycle_num == 2) ? 10'd4 : 10'd5);
+                                                        else en_y[j] <= en_y[j] + ((cycle_num == 0) ? 10'd3 : (cycle_num == 1) ? 10'd4 : (cycle_num == 2) ? 10'd5 : 10'd6);
                                                     end
                                                 end
                                             end
 
                                             if (enemy_fire_cd == 7'd0) begin
-                                                enemy_fire_cd <= (cycle_num == 4'd0) ? 7'd64 :
-                                                                 (cycle_num == 4'd1) ? 7'd48 :
-                                                                 (cycle_num == 4'd2) ? 7'd34 : 7'd24;
+                                                enemy_fire_cd <= (cycle_num == 4'd0) ? 7'd36 :
+                                                                 (cycle_num == 4'd1) ? 7'd24 :
+                                                                 (cycle_num == 4'd2) ? 7'd16 : 7'd10;
                                                 if (en_act[lfsr[2:0]]) begin
                                                     aim_vy = (en_y[lfsr[2:0]] < bird_y + 10'd20) ? 4'sd1 :
                                                              (en_y[lfsr[2:0]] > bird_y + 10'd44) ? -4'sd1 : 4'sd0;
                                                     fire_enemy_bullet(en_x[lfsr[2:0]][9:0], en_y[lfsr[2:0]] + 10'd10, aim_vy);
+                                                    if (cycle_num >= 4'd1)
+                                                        fire_enemy_bullet(en_x[lfsr[2:0]][9:0], en_y[lfsr[2:0]] + 10'd22, -aim_vy);
+                                                    if (cycle_num >= 4'd2)
+                                                        fire_enemy_bullet(en_x[lfsr[2:0]][9:0], en_y[lfsr[2:0]] + 10'd4, 4'sd0);
                                                 end else if (en_act[0]) begin
                                                     aim_vy = (en_y[0] < bird_y + 10'd20) ? 4'sd1 : 4'sd0;
                                                     fire_enemy_bullet(en_x[0][9:0], en_y[0] + 10'd10, aim_vy);
+                                                    if (cycle_num >= 4'd1)
+                                                        fire_enemy_bullet(en_x[0][9:0], en_y[0] + 10'd22, -4'sd1);
                                                 end
                                             end else begin
                                                 enemy_fire_cd <= enemy_fire_cd - 7'd1;
                                             end
                                         end
                                     end
-                                    // 4. Boss Patrol, Easier Early Phases & 55% 3-Color Buff Drop
+                                    // 4. Boss Patrol, Phase-Scaled Speed & Rapid Bullet Barrage
                                     else begin
                                         if (boss_dir) begin
                                             if (boss_y <= 10'd84) boss_dir <= 1'b0;
-                                            else                  boss_y   <= boss_y - ((cycle_num == 0) ? 10'd1 : (cycle_num == 1) ? 10'd2 : 10'd3);
+                                            else                  boss_y   <= boss_y - ((cycle_num == 0) ? 10'd2 : (cycle_num == 1) ? 10'd3 : (cycle_num == 2) ? 10'd4 : 10'd5);
                                         end else begin
                                             if (boss_y >= 10'd390) boss_dir <= 1'b1;
-                                            else                   boss_y   <= boss_y + ((cycle_num == 0) ? 10'd1 : (cycle_num == 1) ? 10'd2 : 10'd3);
+                                            else                   boss_y   <= boss_y + ((cycle_num == 0) ? 10'd2 : (cycle_num == 1) ? 10'd3 : (cycle_num == 2) ? 10'd4 : 10'd5);
                                         end
 
                                         // Boss Buff Drop (~65% chance every ~2s for 3 colored buffs)
@@ -943,39 +1010,60 @@ module game_engine (
                                         if (boss_fire_cd == 7'd0) begin
                                             boss_pat <= boss_pat + 3'd1;
                                             if (cycle_num == 4'd0) begin
-                                                boss_fire_cd <= 7'd65; // Phase 1: Easy & slow
+                                                boss_fire_cd <= 7'd36; // Phase 1: Steady 2-3 shot patterns
                                                 if (boss_pat[0] == 1'b0) begin
                                                     aim_vy = (boss_y + 10'd70 < bird_y + 10'd32) ? 4'sd1 :
                                                              (boss_y + 10'd70 > bird_y + 10'd32) ? -4'sd1 : 4'sd0;
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd70, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd54, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd86, 4'sd0);
                                                 end else begin
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd48, -4'sd1);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd92,  4'sd1);
-                                                end
-                                            end else if (cycle_num == 4'd1) begin
-                                                boss_fire_cd <= 7'd48; // Phase 2: Moderate
-                                                if (boss_pat[0] == 1'b0) begin
                                                     fire_enemy_bullet(boss_x, boss_y + 10'd44, -4'sd1);
                                                     fire_enemy_bullet(boss_x, boss_y + 10'd70,  4'sd0);
                                                     fire_enemy_bullet(boss_x, boss_y + 10'd96,  4'sd1);
+                                                end
+                                            end else if (cycle_num == 4'd1) begin
+                                                boss_fire_cd <= 7'd24; // Phase 2: Faster 3-4 shot spread
+                                                if (boss_pat[0] == 1'b0) begin
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd36, -4'sd2);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd60, -4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd84,  4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd108, 4'sd2);
                                                 end else begin
                                                     aim_vy = (boss_y + 10'd70 < bird_y + 10'd32) ? 4'sd2 : -4'sd2;
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd56, aim_vy);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd84, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd48, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd70, 4'sd0);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd92, aim_vy);
+                                                end
+                                            end else if (cycle_num == 4'd2) begin
+                                                boss_fire_cd <= 7'd16; // Phase 3: Rapid 5-way fan
+                                                if (boss_pat[0] == 1'b0) begin
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd26, -4'sd2);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd48, -4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd70,  4'sd0);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd92,  4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd114, 4'sd2);
+                                                end else begin
+                                                    aim_vy = (boss_y + 10'd70 < bird_y + 10'd32) ? 4'sd2 : -4'sd2;
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd34, -4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd58, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd82, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd106, 4'sd1);
                                                 end
                                             end else begin
-                                                boss_fire_cd <= 7'd28; // Phase 3+: Intense
+                                                boss_fire_cd <= 7'd10; // Phase 4+: Intense bullet-hell barrage
                                                 if (boss_pat[0] == 1'b0) begin
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd30, -4'sd2);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd50, -4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd24, -4'sd2);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd48, -4'sd1);
                                                     fire_enemy_bullet(boss_x, boss_y + 10'd70,  4'sd0);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd90,  4'sd1);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd110, 4'sd2);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd92,  4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd116, 4'sd2);
                                                 end else begin
-                                                    aim_vy = (boss_y + 10'd70 < bird_y + 10'd32) ? 4'sd2 : -4'sd2;
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd40, aim_vy);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd70, 4'sd0);
-                                                    fire_enemy_bullet(boss_x, boss_y + 10'd100, aim_vy);
+                                                    aim_vy = (boss_y + 10'd70 < bird_y + 10'd32) ? 4'sd3 : -4'sd3;
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd32, aim_vy);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd56, -4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd70,  4'sd0);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd84,  4'sd1);
+                                                    fire_enemy_bullet(boss_x, boss_y + 10'd108, aim_vy);
                                                 end
                                             end
                                         end else begin
@@ -983,14 +1071,14 @@ module game_engine (
                                         end
                                     end
 
-                                    // 5. Enemy Bullets (16x16 round, 2 px/frame in Phase 1 Boss, else 3)
+                                    // 5. Enemy Bullets (24 slots, phase-scaled speed: 3/4/5/6 px/frame)
                                     player_got_hit = 1'b0;
-                                    for (i = 0; i < 12; i = i + 1) begin
+                                    for (i = 0; i < 24; i = i + 1) begin
                                         if (eb_act[i]) begin
                                             if (eb_x[i] <= 10'd8 || eb_y[i] < 10'd76 || eb_y[i] >= 10'd536) begin
                                                 eb_act[i] <= 1'b0;
                                             end else begin
-                                                eb_x[i] <= eb_x[i] - ((boss_active && cycle_num == 4'd0) ? 10'd2 : 10'd3);
+                                                eb_x[i] <= eb_x[i] - ((cycle_num == 4'd0) ? 10'd3 : (cycle_num == 4'd1) ? 10'd4 : (cycle_num == 4'd2) ? 10'd5 : 10'd6);
                                                 eb_y[i] <= $signed({1'b0, eb_y[i]}) + {{7{eb_vy[i][3]}}, eb_vy[i]};
                                                 if (((eb_x[i] + 10'd16) >= hit_x_l) && (eb_x[i] < hit_x_r) &&
                                                     ((eb_y[i] + 10'd16) >= hit_y_t) && (eb_y[i] < hit_y_b)) begin
@@ -1018,12 +1106,12 @@ module game_engine (
                                         end
                                     end
 
-                                    // 6. Buff Pickup (Slower speed = 1 px/frame for easy pickup)
+                                    // 6. Buff Pickup (Faster speed = 4 px/frame)
                                     if (buff_act) begin
                                         if (buff_x <= 10'd8) begin
                                             buff_act <= 1'b0;
                                         end else begin
-                                            buff_x <= buff_x - 10'd1;
+                                            buff_x <= buff_x - 10'd4;
                                             if (((buff_x + 10'd32) >= hit_x_l) && (buff_x < hit_x_r) &&
                                                 ((buff_y + 10'd32) >= hit_y_t) && (buff_y < hit_y_b)) begin
                                                 buff_act  <= 1'b0;
@@ -1070,7 +1158,7 @@ module game_engine (
                                                 flapzy_mask <= next_flapzy;
                                                 if (next_flapzy == 6'b111111) begin
                                                     if (boss_active) bonus_pending <= 1'b1;
-                                                    else             start_frenzy_intro();
+                                                    else             start_flappy_intro();
                                                 end
                                             end
                                         end
@@ -1109,7 +1197,7 @@ module game_engine (
                 fly_rise_latched     <= 1'b0;
                 shoot_rise_latched   <= 1'b0;
                 cheat_kill_latched   <= 1'b0;
-                cheat_frenzy_latched <= 1'b0;
+                cheat_flappy_latched <= 1'b0;
             end
         end
     end

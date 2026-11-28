@@ -31,7 +31,9 @@ module top (
     input  wire        ACL_MISO,
     output wire        ACL_MOSI,
     output wire        ACL_SCLK,
-    output wire        ACL_CSN
+    output wire        ACL_CSN,
+    input  wire        PS2_CLK,
+    input  wire        PS2_DATA
 );
     // -------------------------------------------------------------------------
     // MMCM: 100 MHz -> 80.0 MHz (for 40 MHz 800x600@60Hz VGA pixel enable)
@@ -90,8 +92,36 @@ module top (
         .voice_active (mic_voice_raw),
         .vu_leds      (LED)
     );
+    wire               input_mode;
     wire               bonus_intro, bonus_active;
-    wire               voice_cmd = mic_voice_raw & ~SW[7] & ~(bonus_intro | bonus_active);
+    wire               voice_cmd = (~input_mode) & mic_voice_raw & ~SW[7] & ~(bonus_intro | bonus_active);
+
+    // USB-HID PS/2 Keyboard (Arrowpad + Space/Enter)
+    wire kbd_up, kbd_down, kbd_left, kbd_right, kbd_shoot, kbd_confirm_rise;
+    ps2_kbd u_ps2_kbd (
+        .clk              (clk_80m),
+        .rst              (rst),
+        .ps2_clk          (PS2_CLK),
+        .ps2_data         (PS2_DATA),
+        .key_up           (kbd_up),
+        .key_down         (kbd_down),
+        .key_left         (kbd_left),
+        .key_right        (kbd_right),
+        .key_shoot        (kbd_shoot),
+        .key_confirm_rise (kbd_confirm_rise)
+    );
+    reg prev_kbd_up, prev_kbd_shoot;
+    always @(posedge clk_80m) begin
+        if (rst) begin
+            prev_kbd_up    <= 1'b0;
+            prev_kbd_shoot <= 1'b0;
+        end else begin
+            prev_kbd_up    <= kbd_up;
+            prev_kbd_shoot <= kbd_shoot;
+        end
+    end
+    wire kbd_up_rise    = kbd_up    & ~prev_kbd_up;
+    wire kbd_shoot_rise = kbd_shoot & ~prev_kbd_shoot;
 
     // ADXL362 Accelerometer (for Bonustime)
     wire signed [7:0] acl_x, acl_y;
@@ -140,14 +170,14 @@ module top (
     wire [95:0]        en_x_flat;
     wire [79:0]        en_y_flat;
     wire [15:0]        pb_act;
-    wire [11:0]        eb_act;
+    wire [23:0]        eb_act;
     wire [159:0]       pb_x_flat, pb_y_flat;
-    wire [119:0]       eb_x_flat, eb_y_flat;
+    wire [239:0]       eb_x_flat, eb_y_flat;
     wire               boss_active;
     wire [9:0]         boss_x, boss_y, boss_hp, boss_max_hp;
     wire               boss_blink, boss_victory, boss_knocked_down;
     wire               show_phase_banner, show_boss_warning;
-    wire [3:0]         current_phase, frenzy_dim_cnt;
+    wire [3:0]         current_phase, flappy_dim_cnt;
     wire               buff_act;
     wire [9:0]         buff_x, buff_y;
     wire [1:0]         buff_type;
@@ -164,11 +194,16 @@ module top (
         .rst               (rst),
         .frame_tick        (frame_tick),
         .voice_active      (voice_cmd),
-        .btn_confirm_rise  (btnc_rise),
-        .btn_fly           (btnu_lvl),
-        .btn_fly_rise      (btnu_rise),
-        .btn_shoot         (btnr_lvl),
-        .btn_shoot_rise    (btnr_rise),
+        .btn_confirm_rise  (btnc_rise | kbd_confirm_rise),
+        .btn_fly           (btnu_lvl | (input_mode & kbd_up)),
+        .btn_fly_rise      (btnu_rise | (input_mode & kbd_up_rise)),
+        .btn_shoot         (btnr_lvl | (input_mode & kbd_shoot)),
+        .btn_shoot_rise    (btnr_rise | (input_mode & kbd_shoot_rise)),
+        .key_up            (kbd_up),
+        .key_down          (kbd_down),
+        .key_left          (kbd_left),
+        .key_right         (kbd_right),
+        .input_sw          (SW[8]),
         .acl_x             (acl_x),
         .acl_y             (acl_y),
         .mode_sw           (SW[0]),
@@ -176,8 +211,9 @@ module top (
         .diff_sw           (SW[6:5]),
         .pause_sw          (SW[15]),
         .cheat_kill_sw     (SW[14]),
-        .cheat_frenzy_sw   (SW[13]),
+        .cheat_flappy_sw   (SW[13]),
         .state             (game_state),
+        .input_mode        (input_mode),
         .active_mode       (active_mode),
         .bird_x            (bird_x),
         .bird_y            (bird_y),
@@ -232,7 +268,7 @@ module top (
         .letter_idx        (letter_idx),
         .bonus_intro       (bonus_intro),
         .bonus_active      (bonus_active),
-        .frenzy_dim_cnt    (frenzy_dim_cnt),
+        .flappy_dim_cnt    (flappy_dim_cnt),
         .star_act          (star_act),
         .star_x_flat       (star_x_flat),
         .star_y_flat       (star_y_flat),
@@ -256,6 +292,7 @@ module top (
         .pix_x             (pix_x),
         .pix_y             (pix_y),
         .state             (game_state),
+        .input_mode        (input_mode),
         .active_mode       (active_mode),
         .sens_sw           (SW[3:1]),
         .bird_x            (bird_x),
@@ -315,7 +352,7 @@ module top (
         .letter_idx        (letter_idx),
         .bonus_intro       (bonus_intro),
         .bonus_active      (bonus_active),
-        .frenzy_dim_cnt    (frenzy_dim_cnt),
+        .flappy_dim_cnt    (flappy_dim_cnt),
         .star_act          (star_act),
         .star_x_flat       (star_x_flat),
         .star_y_flat       (star_y_flat),
