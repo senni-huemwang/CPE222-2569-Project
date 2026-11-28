@@ -1,4 +1,4 @@
-# Flappy Pigeon — Voice & Arrowpad FPGA Game
+# Flappy Pigeon : Voice & Arrowpad FPGA Game
 ### CPE 222: Digital Electronics and Logic Design
 
 A retro pixel-art **Flappy Pigeon** arcade game implemented in **Pure Verilog-2001** on the **Digilent Nexys A7-100T** FPGA, featuring dual game modes (**Classic** & **Attack**), voice/gyro hardware controls, USB-HID keyboard arrowpad support, multi-phase bosses, and an 800×600 @ 60Hz VGA display.
