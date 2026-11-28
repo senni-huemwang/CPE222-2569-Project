@@ -1,16 +1,16 @@
-# Flappy Pigeon : Voice & Arrowpad FPGA Game
+# Flappy Pigeon : Voice & Arrowpad & Accelerometer FPGA Game
 ### CPE 222: Digital Electronics and Logic Design
 
 A retro pixel-art **Flappy Pigeon** arcade game implemented in **Pure Verilog-2001** on the **Digilent Nexys A7-100T** FPGA, featuring dual game modes (**Classic** & **Attack**), voice/gyro hardware controls, USB-HID keyboard arrowpad support, multi-phase bosses, and an 800×600 @ 60Hz VGA display.
 
-> **Project Status:** Feature-complete pre-polish build. All core gameplay, input modes, boss phases, and bonus mechanics are implemented and verified on hardware; remaining work is UI refinement and minor function polishing.
+> **Project Status:** Feature-complete pre-polish build. All core gameplay, input modes, boss phases, and bonus mechanics are implemented; remaining work is UI refinement and minor function polishing.
 
 ---
 
 ## Game Description
-Control a pixel-art Pigeon across two distinct game modes:
-- **Classic Mode (`SW[0] = 0`):** Fly through endless LFSR-randomized pipes using your voice (or keyboard/button) with fixed-point gravity physics and 3 difficulty levels.
-- **Attack Mode (`SW[0] = 1`):** Side-scrolling space shooter where you blast through waves of `"F"`-grade enemies, collect power-up buffs, defeat **4+ Boss Phases** (each with a unique outfit and escalating bullet-hell patterns), and collect `F-L-A-P-Z-Y` letters to trigger **`FLAPZY TIME!`**—a 10-second sky bonus rush where you grab scattered `Buff_TA` cards across the map.
+Control a pixel-art Pigeon across two game modes:
+- **Classic Mode (`SW[0] = 0`):** Fly through endless LFSR-randomized pipes using your voice (with adjustable voice sensitivity for your room environment), keyboard, or pushbutton.
+- **Attack Mode (`SW[0] = 1`):** Side-scrolling space shooter where you blast through waves of **NOT-gate Rockets**, collect power-up buffs, defeat **multi-phase Bosses** (each with a unique outfit and escalating bullet patterns), and collect `F-L-A-P-Z-Y` letters to trigger **`FLAPZY TIME!`** a bonus round where you move around the screen with Accelerometer to collect scattered `Buff_TA` cards.
 
 ---
 
@@ -21,8 +21,8 @@ Control a pixel-art Pigeon across two distinct game modes:
 | **HDL Language** | **Verilog-2001** (Pure RTL + Inferred BRAM via `$readmemh`, 80 MHz MMCM) |
 | **EDA & Simulation** | **Xilinx Vivado 2024.2** (Synthesis, Implementation, Bitstream, XSim) |
 | **Display Output** | **VGA 800×600 @ 60Hz** (12-bit RGB444, 40 MHz pixel enable) |
-| **Audio Input** | Onboard **PDM Microphone (`MP34DT01`)** with DC-offset removal & threshold detector |
-| **Motion Input** | Onboard **3-Axis Accelerometer (`ADXL362` SPI)** for tilt control in `FLAPZY TIME!` |
+| **Audio Input** | Onboard **PDM Microphone (`MP34DT01`)** with DC-offset removal & adjustable threshold |
+| **Motion Input** | Onboard **3-Axis Accelerometer (`ADXL362` SPI)** for 2D tilt control in `FLAPZY TIME!` |
 | **Keyboard Input** | **USB-HID Port** via onboard PIC24 PS/2 bridge (`PS2_CLK`, `PS2_DATA`) |
 | **Other Peripherals** | 16-LED Mic VU Meter, 8-digit 7-Segment Display, RGB `LED16`, 3.5mm PWM Audio Out |
 | **Asset Scripts** | PowerShell & Python (`Pillow`) scripts for converting images to `.mem` RGB444 ROMs |
@@ -32,14 +32,16 @@ Control a pixel-art Pigeon across two distinct game modes:
 ## Key Features & Screens
 1. **5-Screen UI Flow:** `HOME` → `SELECT INPUT` → `MODE SELECT` → `TUTORIAL` → `PLAY` (`PAUSE` / `GAMEOVER`)
 2. **Dual Input Selection (`ST_INPUT`, `SW[8]`):**
-   - **1. Board (Voice + Gyro):** Voice threshold control via PDM Mic + Accelerometer tilt in bonus mode.
-   - **2. Keyboard Arrowpad:** USB keyboard `Arrow Keys` / `WASD` for 2D movement + `Space` / `Enter` to shoot/confirm.
-3. **Attack Mode Progression & Bosses:**
-   - **4 Boss Phases & Outfits:** Student Uniform (Phase 1) → Engineering Workshop Shirt (Phase 2) → Graduation Gown (Phase 3) → Black Suit & Sunglasses (Phase 4+), framed with a gold border, HP bar, hit-blink, and a 6.5s Boss Victory knockdown animation (`Finish! PHASE X`).
-   - **Escalating Difficulty:** Faster enemy/boss movement, 24 enemy bullet slots, and denser multi-directional bullet patterns per phase.
-   - **Buff System:** `TRIPLE SHOT` (Pink), `RAPID FIRE` (Yellow), `SHIELD` (Green), and `Heart` heal (+1 HP), with active buff name & timer bar on the top HUD.
-4. **`FLAPZY TIME!` Bonus Mode:**
-   - Collecting `F-L-A-P-Z-Y` capsules launches a 4-second rainbow intro (`FLAPZY TIME!`) followed by 10 seconds of scattered `Buff_TA` bonus cards across 10 screen zones (preventing corner-camping).
+   - **1. Board (Voice + Gyro):** Voice threshold control via PDM Mic + Accelerometer tilt in `FLAPZY TIME!`.
+   - **2. Keyboard Arrowpad:** USB keyboard `Arrow Keys` / `WASD` for movement + `Space` / `Enter` to shoot/confirm.
+3. **Classic Mode (`SW[0] = 0`):**
+   - Real-time voice meter bar with adjustable threshold (`SW[3:1]`) to match ambient noise.
+   - Selectable flight mode (`SW[4]` continuous hold vs. edge-triggered flap) and pipe gap/speed (`SW[6:5]`).
+4. **Attack Mode (`SW[0] = 1`):**
+   - **NOT-gate Rocket Waves:** 8-slot enemy waves with phase-scaled vertical speed and firing rate.
+   - **Multi-Phase Bosses:** 4+ phases with distinct outfits (Student Uniform → Engineering Workshop Shirt → Graduation Gown → Black Suit & Sunglasses), a full-body gold frame, HP bar, hit-blink, 24 enemy bullet slots, and a 6.5s Boss Victory knockdown animation (`Finish! PHASE X`).
+   - **Buff System:** `TRIPLE SHOT` (Pink), `RAPID FIRE` (Yellow), `SHIELD` (Green), and `Heart` (+1 HP), with active buff name and timer bar on the top HUD.
+   - **`FLAPZY TIME!` Bonus Mode:** Collecting `F-L-A-P-Z-Y` capsules triggers a 4-second rainbow intro (`FLAPZY TIME!`) followed by 10 seconds of scattered white-framed `Buff_TA` cards across 10 screen zones.
 
 ---
 
@@ -64,9 +66,9 @@ Control a pixel-art Pigeon across two distinct game modes:
 | Switch / Button | Function |
 | :--- | :--- |
 | `SW[0]` | Game Mode: `0` = Classic, `1` = Attack |
-| `SW[3:1]` | Mic Sensitivity (`SW1` Sensitive, `SW2` Normal, `SW3` Chaos) |
+| `SW[3:1]` | Voice Sensitivity (`SW1` Sensitive, `SW2` Normal, `SW3` Chaos) |
 | `SW[4]` | Classic flight mode: `0` = Hold to rise, `1` = Edge-triggered flap |
-| `SW[6:5]` | Difficulty (`00` = Easy, `01` = Normal, `10`/`11` = Hard) |
+| `SW[6:5]` | Pipe gap / scroll speed (`00` = Wide/Slow, `01` = Medium, `10`/`11` = Narrow/Fast) |
 | `SW[7]` | `1` = Disable mic trigger |
 | `SW[8]` | Input Mode: `0` = Board (Voice + Gyro), `1` = Keyboard Arrowpad |
 | `SW[13]` | Cheat: Trigger `FLAPZY TIME!` immediately |
